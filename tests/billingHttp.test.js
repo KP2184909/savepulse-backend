@@ -10,21 +10,26 @@ const rows = new Map(), mail = [], sessions = new Map();
 const originalFetch = global.fetch;
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "savepulse-billing-http-"));
 const secret = "whsec_local_test";
-let subscription, failRiskWrite = false;
-Object.assign(process.env, { PORT: "0", HOST: "127.0.0.1", DATA_DIR: dir, SUPABASE_URL: "https://database.invalid", SUPABASE_SERVICE_ROLE_KEY: "fixture", RESEND_API_KEY: "fixture", FROM_EMAIL: "test@example.invalid", BILLING_V2_ENABLED: "true", PUBLIC_CHECKOUT_ENABLED: "true", STRIPE_SECRET_KEY: "rk_test_fixture", STRIPE_EXPECTED_ACCOUNT_ID: "acct_fixture", STRIPE_PRICE_PRO: "price_pro", STRIPE_WEBHOOK_SECRET: secret, APP_BASE_URL: "https://preview.example" });
+const subscriptions = new Map();
+let failRiskWrite = false;
+Object.assign(process.env, { PORT: "0", HOST: "127.0.0.1", DATA_DIR: dir, SUPABASE_URL: "https://database.invalid", SUPABASE_SERVICE_ROLE_KEY: "fixture", RESEND_API_KEY: "fixture", FROM_EMAIL: "test@example.invalid", BILLING_V2_ENABLED: "true", PUBLIC_CHECKOUT_ENABLED: "true", STRIPE_SECRET_KEY: "rk_test_fixture", STRIPE_EXPECTED_ACCOUNT_ID: "acct_fixture", STRIPE_PRICE_PLUS: "price_plus", STRIPE_PRICE_PRO: "price_pro", STRIPE_WEBHOOK_SECRET: secret, APP_BASE_URL: "https://preview.example" });
 global.fetch = async (rawUrl, options = {}) => {
   const url = new URL(rawUrl);
   if (url.hostname === "api.resend.com") { mail.push(JSON.parse(options.body)); return Response.json({ id: "test-provider" }); }
   if (url.hostname === "api.stripe.com") {
     if (url.pathname === "/v1/account") return Response.json({ id: "acct_fixture" });
-    if (url.pathname === "/v1/prices/price_pro") return Response.json({ id: "price_pro", active: true, livemode: false, currency: "usd", unit_amount: 3900, type: "recurring", recurring: { interval: "month", interval_count: 1 } });
+    if (url.pathname === "/v1/prices/price_plus" || url.pathname === "/v1/prices/price_pro") {
+      const id = url.pathname.split("/").at(-1);
+      return Response.json({ id, active: true, livemode: false, currency: "usd", unit_amount: id === "price_plus" ? 500 : 3900, type: "recurring", recurring: { interval: "month", interval_count: 1 } });
+    }
     if (url.pathname === "/v1/checkout/sessions") {
       const data = new URLSearchParams(options.body);
-      const session = { id: "cs_test_http", mode: "subscription", livemode: false, status: "open", payment_status: "unpaid", metadata: { service: data.get("metadata[service]"), billing_account: data.get("metadata[billing_account]"), billing_attempt: data.get("metadata[billing_attempt]") }, url: "https://checkout.stripe.com/c/pay/cs_test_http" };
+      const id = data.get("metadata[plan]") === "plus" ? "cs_test_http_plus" : "cs_test_http";
+      const session = { id, mode: "subscription", livemode: false, status: "open", payment_status: "unpaid", metadata: { service: data.get("metadata[service]"), billing_account: data.get("metadata[billing_account]"), billing_attempt: data.get("metadata[billing_attempt]") }, url: `https://checkout.stripe.com/c/pay/${id}` };
       sessions.set(session.id, session); return Response.json(session);
     }
-    if (url.pathname === "/v1/checkout/sessions/cs_test_http") return Response.json(sessions.get("cs_test_http"));
-    if (url.pathname === "/v1/subscriptions/sub_http") return Response.json(subscription);
+    if (url.pathname.startsWith("/v1/checkout/sessions/")) return Response.json(sessions.get(url.pathname.split("/").at(-1)));
+    if (url.pathname.startsWith("/v1/subscriptions/")) return Response.json(subscriptions.get(url.pathname.split("/").at(-1)));
     if (url.pathname === "/v1/billing_portal/sessions") return Response.json({ url: "https://billing.stripe.com/p/session/test_http" });
     return Response.json({}, { status: 500 });
   }
@@ -91,7 +96,7 @@ test("HTTP risk webhook retries after storage failure and concurrent replays cre
   assert.equal([...rows.keys()].filter(key => typeof key === "string" && key.startsWith("billing-risk:")).length, before + 1);
 });
 test("verified HTTP checkout, signed webhook, reload entitlement, portal, cancellation and delivery gate", async () => {
-  assert.equal((await api("/api/v1/billing/catalog")).data.plans[0].amount, 39);
+  assert.equal((await api("/api/v1/billing/catalog")).data.plans.find(plan => plan.id === "pro").amount, 39);
   assert.equal((await api("/api/v1/billing/checkout", { email: "savepulse.cloud@gmail.com", plan: "pro" })).status, 401);
   await api("/api/v1/trial/code", { email: "savepulse.cloud@gmail.com" });
   const auth = await api("/api/v1/trial/verify", { email: "savepulse.cloud@gmail.com", code: mail.at(-1).text.match(/code is (\d{6})/)[1] });
@@ -103,7 +108,8 @@ test("verified HTTP checkout, signed webhook, reload entitlement, portal, cancel
   const session = sessions.get("cs_test_http");
   Object.assign(session, { status: "complete", payment_status: "paid", customer: "cus_http", subscription: "sub_http" });
   const time = Math.floor(Date.now() / 1000), end = time + 30 * 86400;
-  subscription = { id: "sub_http", livemode: false, metadata: session.metadata, customer: "cus_http", status: "active", items: { data: [{ quantity: 1, current_period_end: end, price: { id: "price_pro", unit_amount: 3900, currency: "usd" } }] }, latest_invoice: { id: "in_http", livemode: false, customer: "cus_http", status: "paid", parent: { subscription_details: { subscription: "sub_http" } }, lines: { data: [{ pricing: { price_details: { price: "price_pro" } }, period: { start: time, end } }] } } };
+  const subscription = { id: "sub_http", livemode: false, metadata: session.metadata, customer: "cus_http", status: "active", items: { data: [{ quantity: 1, current_period_end: end, price: { id: "price_pro", unit_amount: 3900, currency: "usd" } }] }, latest_invoice: { id: "in_http", livemode: false, customer: "cus_http", status: "paid", parent: { subscription_details: { subscription: "sub_http" } }, lines: { data: [{ pricing: { price_details: { price: "price_pro" } }, period: { start: time, end } }] } } };
+  subscriptions.set(subscription.id, subscription);
   const event = { id: "evt_http", livemode: false, type: "checkout.session.completed", data: { object: session } };
   assert.equal((await webhook(event, false)).status, 400);
   assert.equal((await webhook(event)).data.result.updated, true);
@@ -119,6 +125,37 @@ test("verified HTTP checkout, signed webhook, reload entitlement, portal, cancel
   assert.equal((await api("/api/v1/status?symbol=XAUUSD")).status, 403);
   assert.equal((await resolveBillingSubscriber({ email: "savepulse.cloud@gmail.com", plan: "pro" })).plan, "free");
   await assert.rejects(resolveBillingSubscriber({ email: "real-customer@example.com", plan: "pro" }), /billing_test_mailbox_required/);
+});
+
+test("paid Plus opens the gold and BTC reports until immediate cancellation", async () => {
+  assert.equal((await api("/api/v1/billing/checkout", { email: "savepulse.cloud@gmail.com", plan: "plus" })).status, 200);
+  assert.equal((await api("/api/v1/status?symbol=XAUUSD")).status, 403);
+  const session = sessions.get("cs_test_http_plus");
+  const time = Math.floor(Date.now() / 1000);
+  const end = time + 30 * 86400;
+  const id = "sub_http_plus";
+  const customer = "cus_http_plus";
+  Object.assign(session, { status: "complete", payment_status: "paid", customer, subscription: id });
+  const subscription = {
+    id, customer, livemode: false, metadata: session.metadata, status: "active",
+    items: { data: [{ quantity: 1, current_period_end: end, price: { id: "price_plus", unit_amount: 500, currency: "usd" } }] },
+    latest_invoice: {
+      id: "in_http_plus", customer, livemode: false, status: "paid",
+      parent: { subscription_details: { subscription: id } },
+      lines: { data: [{ pricing: { price_details: { price: "price_plus" } }, period: { start: time, end } }] }
+    }
+  };
+  subscriptions.set(id, subscription);
+  const payment = await webhook({ id: "evt_http_plus", livemode: false, type: "invoice.paid", data: { object: subscription.latest_invoice } });
+  assert.equal(payment.data.result.updated, true);
+  assert.equal((await api("/api/v1/trial/status")).data.plan, "plus");
+  const paidAccess = await Promise.all(["XAUUSD", "BTCUSD"].map(symbol => api(`/api/v1/status?symbol=${symbol}`)));
+  subscription.status = "canceled";
+  const cancellation = await webhook({ id: "evt_cancel_plus", livemode: false, type: "customer.subscription.deleted", data: { object: subscription } });
+  assert.equal(cancellation.data.result.updated, true);
+  const canceledAccess = await Promise.all(["XAUUSD", "BTCUSD"].map(symbol => api(`/api/v1/status?symbol=${symbol}`)));
+  assert.deepEqual(paidAccess.map(result => result.status), [200, 200]);
+  assert.deepEqual(canceledAccess.map(result => result.status), [403, 403]);
 });
 
 test("signed risk webhook persists once and never alters member access", async () => {
