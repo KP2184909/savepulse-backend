@@ -21,6 +21,7 @@ const { buildDailyDigestEmail, buildEmailPreviewIndex } = require("./src/dailyDi
 const { createSupabasePersistence } = require("./src/persistence");
 const {
   deliveryDecisionForSignal,
+  isAssetAllowedForPlan,
   normalizePlan,
   planFor,
   publicPlans,
@@ -1580,7 +1581,7 @@ async function handleRequest(req, res) {
       const symbol = normalizeSymbol(rawSymbol);
       if (["XAUTHB", "BTCTHB", "XAUUSD", "BTCUSD"].includes(symbol)) {
         const access = await trials.status(bearerToken(req));
-        if (!["pro", "business"].includes(access.plan)) { sendJson(res, 403, { error: "premium_access_required" }); return; }
+        if (!isAssetAllowedForPlan(symbol, access.plan)) { sendJson(res, 403, { error: "premium_access_required" }); return; }
       }
       const signal = signalsBySymbol[symbol] || createDefaultSignal(symbol);
 
