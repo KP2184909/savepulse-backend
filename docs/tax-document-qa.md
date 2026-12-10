@@ -147,3 +147,31 @@ After the owner signed in, Render showed the matching SavePulse merchant, Thai i
 Production Supabase recorded a scheduled worker HTTP 200 at 16:55 Bangkok time and a recent Live heartbeat. No unresolved or completed lifecycle queue entries were found. This verifies scheduled worker access and an empty queue. A signed payment-to-entitlement Live transaction still needs verification.
 
 The private Live tax draft route now derives totals and buyer details from the bound, paid Stripe invoice and uses the BOT buying-transfer rate selected for that tax point. It retains rate evidence in the draft and rejects unsupported domestic VAT context or missing exact-date FX evidence. This is a draft and cannot allocate an invoice number or send an email. The TEST endpoint behavior is preserved. No Stripe resource, Render variable or production checkout setting was changed.
+
+### Paid Checkout to ETDA UAT delivery — 2026-12-10
+
+A USD 39 Plus subscription created in hosted Stripe Sandbox Checkout enabled
+the test member and ran through the signed webhook and isolated tax worker.
+The worker issued `TEST-SP-TI-202612-000001` for `in_1Ul3MO0su7h1AsZTBiGUHXMC`.
+It recorded THB 1,314.96 including THB 86.03 VAT, based on the 8 December BOT
+reference. The UAT service returned that exact invoice to both controlled
+mailboxes and stamped it at 16:21:47 Asia/Bangkok. The returned timestamp
+matches the signed PDF byte ranges and the embedded XML matches the submitted
+file. See the [received copy in Gmail](https://mail.google.com/mail/u/?authuser=piyathanin%40gmail.com#all/1a25f424d5155a68).
+
+Export a numbered invoice read from the isolated tax ledger. Install
+`pikepdf`, `Pillow`, `PyMuPDF`, and `lxml` in a virtual environment and
+use Chrome, Node, veraPDF, and the official
+[XMLSchemaV2 archive](https://etax.rd.go.th/etax_staticpage/app/download/XMLSchemaV2.zip).
+
+```sh
+python3 tools/etax_sandbox_invoice.py /private/path/issued-document.json /private/path/output \
+  --schema-dir /private/path/XMLSchemaV2/ETDA/data/standard
+```
+
+The exporter checks the government XSD and Schematron rules and verifies
+PDF/A-3u before building a UAT email. The worker creates the numbered
+document from Stripe. The operator exports it and sends the single attachment
+using the registered SavePulse Gmail mailbox. After ETDA returns a stamp, retain
+the returned PDF and email. This run did not deploy a background Gmail sender,
+process a live payment, or submit a production tax document.
