@@ -28,9 +28,9 @@ function buildThaiTaxInvoiceDraft({ payment, customer, fx, treatment, now = Date
   const serviceDescription = payment.lines?.data?.[0]?.description || "SavePulse monthly membership / บริการสมาชิกรายเดือน";
   return { serviceDescription, quantity: 1, status: "draft", issued: false, invoiceNumber: null, sourceInvoiceId: payment.id, paymentMode: payment.livemode === true ? "live" : "test", seller: structuredClone(seller), customer: structuredClone(customer), paymentDate: paidDate, sourceGrossUsdCents: payment.amount_paid, currency: "THB", grossSatang: Number(total), netSatang: Number(total - vat), vatSatang: Number(vat), vatPercent: 7, taxInclusive: true, fx: structuredClone(fx), warning: "DRAFT — NOT A TAX INVOICE. FX evidence and tax point require verification before issuance." };
 }
-function renderTaxDocument(draft) {
+function renderTaxDocument(draft, { liveIssuanceApproved = false } = {}) {
   if (!draft || !["draft", "issued"].includes(draft.status) || (draft.status === "issued" && (!draft.issued || !draft.invoiceNumber))) throw error("tax_document_required");
-  if (draft.paymentMode === "live" && draft.status === "issued" && !draft.seller?.liveTaxInvoiceEnabled) throw error("tax_document_live_delivery_not_approved");
+  if (draft.paymentMode === "live" && draft.status === "issued" && !draft.seller?.liveTaxInvoiceEnabled && !liveIssuanceApproved) throw error("tax_document_live_delivery_not_approved");
   const isCredit = draft.type === "credit_note";
   const title = isCredit ? (draft.paymentMode === "test" ? "TEST ONLY — ใบลดหนี้ทดสอบ" : "ใบลดหนี้ / Credit Note") : draft.status === "draft" ? "ฉบับร่าง — ไม่ใช่ใบกำกับภาษี" : draft.paymentMode === "test" ? "TEST ONLY — ใบกำกับภาษีทดสอบ" : "ใบกำกับภาษี / Tax Invoice";
   const warning = draft.status === "draft" ? draft.warning : draft.paymentMode === "test" ? "TEST DOCUMENT — NOT VALID FOR TAX FILING. NO REAL PAYMENT." : "";

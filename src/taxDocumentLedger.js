@@ -94,6 +94,14 @@ function createTaxDocumentLedger({ store, source, refundSource, send, mode, live
     });
     return structuredClone(row.documents[id].credits[creditId]);
   }
-  return { issue, deliver, credit };
+  async function getIssued(period, invoiceId) {
+    if (!/^\d{6}$/.test(period || "") || !/^in_\w+$/.test(invoiceId || "")) throw fail("tax_document_not_found");
+    const item = (await store.get(keyFor(period)))?.documents?.[digest(invoiceId)];
+    if (item?.document?.sourceInvoiceId !== invoiceId || item.document.paymentMode !== mode || !item.recipient) {
+      throw fail("tax_document_not_found");
+    }
+    return { document: item.document, recipient: item.recipient };
+  }
+  return { issue, deliver, credit, getIssued };
 }
 module.exports = { createTaxDocumentLedger };

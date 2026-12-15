@@ -147,3 +147,112 @@ After the owner signed in, Render showed the matching SavePulse merchant, Thai i
 Production Supabase recorded a scheduled worker HTTP 200 at 16:55 Bangkok time and a recent Live heartbeat. No unresolved or completed lifecycle queue entries were found. This verifies scheduled worker access and an empty queue. A signed payment-to-entitlement Live transaction still needs verification.
 
 The private Live tax draft route now derives totals and buyer details from the bound, paid Stripe invoice and uses the BOT buying-transfer rate selected for that tax point. It retains rate evidence in the draft and rejects unsupported domestic VAT context or missing exact-date FX evidence. This is a draft and cannot allocate an invoice number or send an email. The TEST endpoint behavior is preserved. No Stripe resource, Render variable or production checkout setting was changed.
+
+### Paid Checkout to ETDA UAT delivery — 2026-12-10
+
+A USD 39 Plus subscription created in hosted Stripe Sandbox Checkout enabled
+the test member and ran through the signed webhook and isolated tax worker.
+The worker issued `TEST-SP-TI-202612-000001` for `in_1Ul3MO0su7h1AsZTBiGUHXMC`.
+It recorded THB 1,314.96 including THB 86.03 VAT, based on the 8 December BOT
+reference. The UAT service returned that exact invoice to both controlled
+mailboxes and stamped it at 16:21:47 Asia/Bangkok. The returned timestamp
+matches the signed PDF byte ranges and the embedded XML matches the submitted
+file. See the [received copy in Gmail](https://mail.google.com/mail/u/?authuser=piyathanin%40gmail.com#all/1a25f424d5155a68).
+
+Export a numbered invoice read from the isolated tax ledger. Install
+`pikepdf`, `Pillow`, `PyMuPDF`, and `lxml` in a virtual environment and
+use Chrome, Node, veraPDF, and the official
+[XMLSchemaV2 archive](https://etax.rd.go.th/etax_staticpage/app/download/XMLSchemaV2.zip).
+
+```sh
+python3 tools/etax_sandbox_invoice.py /private/path/issued-document.json /private/path/output \
+  --schema-dir /private/path/XMLSchemaV2/ETDA/data/standard
+```
+
+The exporter checks the government XSD and Schematron rules and verifies
+PDF/A-3u before building a UAT email. The worker creates the numbered
+document from Stripe. The operator exports it and sends the single attachment
+using the registered SavePulse Gmail mailbox. After ETDA returns a stamp, retain
+the returned PDF and email. This run did not deploy a background Gmail sender,
+process a live payment, or submit a production tax document.
+
+### Gmail delivery from the billing worker
+
+Enable Gmail API on the SavePulse Google Cloud project and use an OAuth
+Desktop client with `gmail.send` and `userinfo.email`. Authorize
+`savepulse.cloud@gmail.com`. The helper verifies the selected mailbox and
+writes the three values for the server secret store to an owner-only file.
+
+```sh
+python3 tools/authorize_etax_gmail.py /private/path/desktop-client.json /private/path/etax-secrets.json
+```
+
+Google limits refresh tokens for an external app in Testing to seven days.
+Use the Google publishing status intended for operational use before deploying
+the token for continuously scheduled delivery.
+
+Set `ETAX_MODE`, `ETAX_ENABLED`, and an explicit `ETAX_START_AFTER` ISO timestamp
+to pick up only new invoices. Configure the absolute paths in `.env.example`
+for Python with the PDF dependencies, Chrome, veraPDF, and the extracted ETDA
+schema directory. For the isolated test project, the existing Edge worker
+issues documents and `node tools/run-etax-sandbox.js` submits them using the
+registered sender. Verify the Gmail Sent record and the ETDA-stamped return
+to the controlled buyer before activating the Live configuration.
+
+On Live the existing signed billing event worker queues new Stripe-paid invoices.
+The tax ledger verifies Stripe payment and BOT evidence before allocating a
+number. The PDF exporter validates the XML and PDF/A-3u before the Gmail
+submission. A submitted job records the Gmail message ID. That state means
+Gmail accepted it, and ETDA confirmation must be checked separately. If the
+send result is uncertain, review the mailbox before retrying the invoice.
+
+Public Live Checkout requires the existing Stripe, tax, and webhook controls
+plus working Gmail authorization and the installed document tools. Exceptions
+under `taxFxPolicy.js` still go to review, including dates outside its reviewed
+calendar. Stripe refunds and the credit-note review path are separate from
+invoice submission.
+
+### Gmail worker and ETDA UAT receipt — 2026-12-15
+
+The SavePulse Deploy Preview completed a new USD 39 Plus subscription in Stripe
+Sandbox. The account moved from Free to active Plus after Checkout. The test
+document action requested issuance for `in_1UmngU0su7h1AsZTihiBVWAQ` without
+waiting for the scheduled issuance worker. The isolated tax ledger issued
+`TEST-SP-TI-202612-000002` for THB 1,320.12, including THB 86.36 VAT, using the
+December 14 BOT reference rate.
+
+The local e-Tax runtime used the existing Sandbox ledger and conditional updates
+on that invoice's job to generate and submit the PDF/A-3u via Gmail. The first
+tick submitted one document and the next tick submitted zero. ETDA UAT sent the
+stamped file to the test buyer and the registered sender at 11:52:18 Bangkok
+time. The embedded XML matched the submission, and the signature and timestamp
+digest matched the stamped PDF's byte range. See the
+[buyer copy in Gmail](https://mail.google.com/mail/u/?authuser=piyathanin%40gmail.com#all/1a2780b62aa364c2).
+This run used a local delivery worker and the Google Testing grant. The deployed
+Live worker, long-lived Gmail authorization, and public Live Checkout remain
+separate deployment steps.
+
+### Render deployment
+
+The root `Dockerfile` packages the backend with the Linux PDF renderer, Thai
+fonts, the Revenue Department XML schemas, and veraPDF. Its default renderer is
+WeasyPrint and it renders only the app's own invoice HTML. The existing Chrome
+renderer remains available for local runs, where `ETAX_RENDERER=chrome` is the
+default. The container uses a non-root user and its build context excludes
+credentials, operator files, and test artifacts.
+
+To connect the deployed worker, configure the existing Render service to use the
+Docker runtime and preserve its service URL, existing variables, and webhook
+settings. Set the three Gmail OAuth values in Render's environment settings
+from the separate Google app for the registered sending mailbox. The Sandbox
+Testing grant expires after seven days and must not be used for Live. Verify a
+current BOT buying-transfer rate using the existing authenticated worker's
+`taxFxDate` check. Deploy with public checkout disabled and confirm the worker
+reports `etaxConfigured: true` before changing the public checkout flag. Use
+an explicit activation timestamp in `ETAX_START_AFTER` before opening checkout.
+
+The Stripe worker retains only the signed invoice's event timestamp, paid
+status, and amount in addition to its existing references. Tax issuance still
+fetches the invoice and actual payment separately. The FX calendar covers the
+2026 national special closure and the published 2027 BOT calendar. Exceptional
+cases still route to review.

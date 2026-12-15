@@ -2,6 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createBillingWebhookInbox } = require("../src/billingWebhookInbox");
+const { createEtaxRuntime } = require("../src/etaxRuntime");
 function fixture(processEvent = async () => {}) {
   const rows = new Map(); let time = 1000000, unavailable = false;
   const store = {
@@ -26,6 +27,26 @@ test("signed-ingress inbox persists minimal references before ack, rejects wrong
   assert.ok(!JSON.stringify([...f.rows]).includes("private@"));assert.ok(!JSON.stringify([...f.rows]).includes("not_saved"));
   assert.equal((await f.inbox.tick()).processed,1);assert.equal(calls,1);
   await f.inbox.tick();assert.equal(calls,1);
+});
+test("a stored live paid invoice reaches the tax queue after restart without retaining customer data", async () => {
+  const { rows, store, options } = fixture();
+  const env = { ETAX_ENABLED: "true", ETAX_MODE: "live", ETAX_START_AFTER: "2026-12-15T00:00:00Z" };
+  const etax = createEtaxRuntime({ store, env, mode: "live" });
+  const liveOptions = { ...options, mode: "live", processEvent: event => etax.enqueue(event, { email: "buyer@example.invalid" }) };
+  const inbox = createBillingWebhookInbox(liveOptions);
+  const invoice = {
+    id: "evt_paid_invoice",
+    type: "invoice.paid",
+    livemode: true,
+    created: Date.parse("2026-12-15T04:49:54Z") / 1000,
+    data: { object: { id: "in_paid_invoice", subscription: "sub_fixture", status: "paid",
+      amount_paid: 3900, customer_email: "buyer@example.invalid" } }
+  };
+  await inbox.receive(invoice);
+  assert.ok(!JSON.stringify([...rows]).includes("buyer@example.invalid"));
+  await createBillingWebhookInbox(liveOptions).run(inbox.keyFor(invoice.id));
+  const jobs = [...rows].filter(([key]) => key.startsWith("tax-job:v1:live:")).map(([, value]) => value);
+  assert.deepEqual(jobs.map(job => [job.invoiceId, job.state]), [["in_paid_invoice", "pending"]]);
 });
 test("processing failures survive restart, back off and stop for review without leaking provider errors",async()=>{
   const f=fixture(async()=>{throw Error("private_provider_payload");});await f.inbox.receive(f.event);

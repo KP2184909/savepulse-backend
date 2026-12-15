@@ -62,6 +62,23 @@ function createTrialStore(env = process.env, fetchImpl = globalThis.fetch) {
       const rows = await request(`scheduler_state?${query}`);
       return rows.filter(row => row.key?.startsWith(prefix)).map(row => ({ ...row.value, key: row.key }));
     },
+    async taxJobRows(mode, delivery, after, at = Date.now()) {
+      if (!["test", "live"].includes(mode) || !Number.isSafeInteger(after) || after <= 0) throw fail("etax_configuration_invalid");
+      const prefix = `tax-job:v1:${mode}:`;
+      const query = new URLSearchParams({
+        key: `like.${prefix}*`, select: "key,value", "value->>createdAt": `gte.${after}`,
+        order: "updated_at.asc,key.asc", limit: "3",
+        "value->>state": delivery ? "eq.issued" : "in.(pending,retry,working)",
+      });
+      if (delivery) {
+        query.set("or", `(value->etaxDelivery->>status.is.null,and(value->etaxDelivery->>status.eq.retry,value->etaxDelivery->>retryAt.lte.${at}),and(value->etaxDelivery->>status.in.(preparing,sending),value->etaxDelivery->>leaseUntil.lte.${at}))`);
+      } else {
+        query.set("value->>nextAttemptAt", `lte.${at}`);
+        query.set("value->>leaseUntil", `lte.${at}`);
+      }
+      const rows = await request(`scheduler_state?${query}`);
+      return rows.filter(row => row.key?.startsWith(prefix)).map(row => row.value);
+    },
     async paidPlan(email) {
       const rows = await request(`subscribers?email=eq.${encodeURIComponent(email)}&select=plan,payload&limit=1`);
       // Trial never writes the subscriber's paid record. Billing remains authoritative.

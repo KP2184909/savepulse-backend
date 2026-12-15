@@ -36,6 +36,7 @@ const { createBillingRiskOperations } = require("./src/billingRiskOperations");
 const { inspectLiveBilling, createLivePreflightReader, REQUIRED_EVENTS } = require("./src/billingLivePreflight");
 const { buildThaiTaxInvoiceDraft, renderThaiTaxInvoiceDraft } = require("./src/thaiTaxInvoiceDraft");
 const { buildVerifiedLiveTaxInvoiceDraft } = require("./src/liveTaxInvoiceDraft");
+const { createEtaxRuntime } = require("./src/etaxRuntime");
 const { createBotTaxFx } = require("./src/botTaxFx");
 const { verifyStripeWebhookSignature } = require("./src/stripeSignature");
 const { createBillingWebhookInbox } = require("./src/billingWebhookInbox");
@@ -64,12 +65,36 @@ const trials = createTrialLifecycle({ store: trialStore, send: createTrialMailer
 billing = createBillingLifecycle({ store: trialStore, stripe: createStripeApi(), identity: token => trials.identity(token) });
 const billingRisks = createBillingRiskOperations({ store: trialStore, stripe: createStripeApi(),
   invoiceSource: invoiceId => billing.paidInvoiceForTaxDraft(invoiceId, true) });
+const etax = createEtaxRuntime({ store: trialStore, mode: billing.mode === "live" ? "live" : null, source: async invoiceId => {
+  if (process.env.BILLING_DOMESTIC_VAT_ENABLED !== "true") {
+    throw Object.assign(new Error("billing_invoice_tax_review_required"), { status: 422 });
+  }
+  const context = await billing.paidInvoiceForTaxDraft(invoiceId, true);
+  const { payment } = context;
+  const payments = await createStripeApi()("GET", "/invoice_payments", { invoice: invoiceId, status: "paid", limit: 2 });
+  const received = payments?.data?.[0];
+  if (payments?.has_more !== false || payments.data?.length !== 1 || received?.invoice !== invoiceId ||
+      received.livemode !== true || received.status !== "paid" || received.currency !== payment.currency ||
+      received.amount_paid !== payment.amount_paid || received.payment?.type !== "payment_intent" ||
+      !/^pi_\w+$/.test(received.payment.payment_intent || "")) {
+    throw Object.assign(new Error("billing_invoice_tax_review_required"), { status: 422 });
+  }
+  const draft = await buildVerifiedLiveTaxInvoiceDraft({
+    invoiceId, paidInvoice: async () => context,
+    getBotRate: createBotTaxFx({ token: process.env.BOT_EXCHANGE_RATE_API_KEY, store: trialStore }),
+  });
+  return { mode: "live", evidenceVerified: true, draft, fxEvidence: draft.fx, recipient: context.recipient };
+} });
 const billingWebhookInbox = billing.enabled && process.env.BILLING_WEBHOOK_QUEUE_ENABLED === "true"
   ? createBillingWebhookInbox({ store: trialStore, mode: billing.mode, accountId: process.env.STRIPE_EXPECTED_ACCOUNT_ID,
     processEvent: async event => {
       const result = await billing.event(event);
+      await etax.enqueue?.(event, result);
       if (result.email) await syncBillingSubscriber(result.email);
     } }) : null;
+async function liveTaxCheckoutReady() {
+  return Boolean(billingWebhookInbox && process.env.BOT_EXCHANGE_RATE_API_KEY && await etax.ready());
+}
 async function requireTrialReady() {
   await trialProbe;
   if (!trialDatabaseReady) throw Object.assign(new Error("trial_not_available"), { status: 503 });
@@ -1254,6 +1279,9 @@ async function handleBillingCheckout(req, res) {
 
   if (publicCheckoutEnabled()) {
     await requireTrialReady();
+    if (billing.mode === "live" && !await liveTaxCheckoutReady()) {
+      throw Object.assign(new Error("billing_live_not_ready"), { status: 503 });
+    }
     const verifiedEmail = await trials.identity(bearerToken(req));
     if (verifiedEmail !== email) {
       sendJson(res, 403, { error: "verified_email_mismatch" });
@@ -1303,6 +1331,7 @@ async function handleStripeWebhook(req, res) {
     return;
   }
   const result = risk?.received ? { updated: false, reason: risk.reason } : await billing.event(event);
+  await etax.enqueue?.(event, result);
   // This mirror only discovers recipients. Every entitlement read/delivery resolves
   // the authoritative, mode-scoped billing record again before using its plan.
   if (result.email) await syncBillingSubscriber(result.email);
@@ -1487,7 +1516,9 @@ async function handleRequest(req, res) {
 
   try {
     if (req.method === "GET" && url.pathname === "/api/v1/billing/catalog") {
-      if (!publicCheckoutEnabled() || !billing.enabled) { sendJson(res, 200, { enabled: false, plans: [], noCardTrialUrl: "/trial/" }); return; }
+      if (!publicCheckoutEnabled() || !billing.enabled || (billing.mode === "live" && !await liveTaxCheckoutReady())) {
+        sendJson(res, 200, { enabled: false, plans: [], noCardTrialUrl: "/trial/" }); return;
+      }
       sendJson(res, 200, await billing.catalog()); return;
     }
     if (req.method === "POST" && url.pathname === "/api/v1/billing/profile") {
@@ -1662,7 +1693,9 @@ async function handleRequest(req, res) {
       // A scheduled request drains one job. Account leases still fence overlap
       // with the in-process worker; ingress never waits for this call.
       const result = await billingWebhookInbox.tick({ limit: 1 });
-      sendJson(res, 200, { ...result, queueHealth: await billingWebhookInbox.summary(), emailsSent: 0 }); return;
+      // Send the provider acknowledgement before the potentially slow PDF validator.
+      if (etax.configured) etax.tick().catch(() => console.warn("e-Tax worker failed; job retained."));
+      sendJson(res, 200, { ...result, queueHealth: await billingWebhookInbox.summary(), etaxConfigured: etax.configured, emailsSent: 0 }); return;
     }
     if (req.method === "GET" && url.pathname === "/api/v1/admin/billing/webhook-queue") {
       res.setHeader("cache-control", "no-store");
@@ -1760,6 +1793,7 @@ const trialTimer = setInterval(() => {
   if (trialDatabaseReady) trials.tick().catch(() => console.warn("Trial scheduler failed; retry pending."));
   if (trialDatabaseReady && billingRisks) billingRisks.tick().catch(() => console.warn("Billing risk review scheduler failed; retry pending."));
   if (billingWebhookInbox) billingWebhookInbox.tick().catch(() => console.warn("Billing webhook worker failed; retry pending."));
+  if (billingWebhookInbox && etax.configured) etax.tick().catch(() => console.warn("e-Tax worker failed; job retained."));
 }, 60000);
 trialTimer.unref();
 const notificationTimer = setInterval(() => {
