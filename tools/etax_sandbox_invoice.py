@@ -199,6 +199,7 @@ def main():
     parser.add_argument("output_dir", type=Path)
     parser.add_argument("--mode", choices=("test", "live"), default="test")
     parser.add_argument("--schema-dir", required=True, type=Path, help="ETDA/data/standard in the official XMLSchemaV2 download")
+    parser.add_argument("--renderer", choices=("chrome", "weasyprint"), default="chrome")
     parser.add_argument("--chrome", default=shutil.which("chromium") or shutil.which("google-chrome") or MAC_CHROME)
     parser.add_argument("--verapdf", default=shutil.which("verapdf"))
     args = parser.parse_args()
@@ -221,17 +222,34 @@ def main():
         number = document["invoiceNumber"]
         with TemporaryDirectory(prefix="savepulse-etax-render-") as folder:
             work = Path(folder)
-            html, chrome_pdf, invoice = (work / file for file in ("invoice.html", "chrome.pdf", f"{number}.pdf"))
+            html, raw_pdf, invoice = (work / file for file in ("invoice.html", "rendered.pdf", f"{number}.pdf"))
             js = "const d=JSON.parse(require('node:fs').readFileSync(0)); process.stdout.write(require(process.argv[1]).renderTaxDocument(d, {liveIssuanceApproved: process.argv[2] === 'live'}));"
             with html.open("wb") as output:
                 subprocess.run(["node", "-e", js, str(RENDERER), args.mode], input=source, stdout=output, check=True, timeout=30)
-            render_chrome_pdf(args.chrome, html, chrome_pdf)
-            create_pdfa(chrome_pdf, invoice, invoice_xmp(), (XML_FILENAME, xml), normalize_chrome_unicode=True)
+            use_chrome = args.renderer == "chrome"
+            if use_chrome:
+                render_chrome_pdf(args.chrome, html, raw_pdf)
+            else:
+                from weasyprint import CSS, HTML
+                from weasyprint.urls import URLFetcher
+
+                # The template is self-contained, with all invoice data escaped.
+                # A filename also supplies a base URL, so forbid external and local fetches explicitly.
+                fetcher = URLFetcher(allowed_protocols=(), fail_on_errors=True)
+                print_style = CSS(string="""
+                    @page { size: A4; margin: 12mm; }
+                    body { margin: 0 auto !important; padding: 0 !important;
+                           font-family: "Noto Sans Thai", sans-serif !important; }
+                    p { margin: .7em 0; overflow-wrap: anywhere; }
+                    tr { break-inside: avoid; }
+                """, url_fetcher=fetcher)
+                HTML(filename=html, url_fetcher=fetcher).write_pdf(raw_pdf, stylesheets=[print_style])
+            create_pdfa(raw_pdf, invoice, invoice_xmp(), (XML_FILENAME, xml), normalize_chrome_unicode=use_chrome)
             validate_pdfa(args.verapdf, invoice, "3u")
             pdf_bytes = invoice.read_bytes()
             with pymupdf.open(stream=pdf_bytes, filetype="pdf") as pdf:
                 printed = "\n".join(page.get_text() for page in pdf)
-            with pymupdf.open(chrome_pdf) as raw:
+            with pymupdf.open(raw_pdf) as raw:
                 if "\n".join(page.get_text() for page in raw) != printed:
                     raise ValueError("PDF/A normalization changed the extracted invoice text")
             email = compose_invoice_email("uat" if args.mode == "test" else "live", printed, pdf_bytes, UAT_SENDER, buyer)

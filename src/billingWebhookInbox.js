@@ -20,6 +20,15 @@ function createBillingWebhookInbox({ store, mode, accountId, processEvent, now =
     if (!/^sub_\w+$/.test(subscription || "")) return { reason: "subscription_missing", queued: false };
     const minimal = { id: event.id, type: event.type, livemode: event.livemode,
       data: { object: { id: object.id, subscription } } };
+    // Retain the fields used to decide whether to enqueue tax issuance. The tax
+    // worker still retrieves and validates the authoritative paid invoice.
+    if (["invoice.paid", "invoice.payment_succeeded"].includes(event.type) &&
+        object.status === "paid" && Number.isSafeInteger(object.amount_paid) && object.amount_paid > 0 &&
+        Number.isSafeInteger(event.created) && event.created > 0) {
+      minimal.created = event.created;
+      minimal.data.object.status = object.status;
+      minimal.data.object.amount_paid = object.amount_paid;
+    }
     // Even expanded fields above are reduced to validated identifiers.
     if (!/^(sub|cs|in)_\w+$/.test(minimal.data.object.id || "")) throw Object.assign(Error("billing_invalid_event"), { status: 422 });
     const inserted = await store.insert(keyFor(event.id), { version: 1, event: minimal,

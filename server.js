@@ -92,6 +92,9 @@ const billingWebhookInbox = billing.enabled && process.env.BILLING_WEBHOOK_QUEUE
       await etax.enqueue?.(event, result);
       if (result.email) await syncBillingSubscriber(result.email);
     } }) : null;
+async function liveTaxCheckoutReady() {
+  return Boolean(billingWebhookInbox && process.env.BOT_EXCHANGE_RATE_API_KEY && await etax.ready());
+}
 async function requireTrialReady() {
   await trialProbe;
   if (!trialDatabaseReady) throw Object.assign(new Error("trial_not_available"), { status: 503 });
@@ -1276,7 +1279,7 @@ async function handleBillingCheckout(req, res) {
 
   if (publicCheckoutEnabled()) {
     await requireTrialReady();
-    if (billing.mode === "live" && (!billingWebhookInbox || !await etax.ready())) {
+    if (billing.mode === "live" && !await liveTaxCheckoutReady()) {
       throw Object.assign(new Error("billing_live_not_ready"), { status: 503 });
     }
     const verifiedEmail = await trials.identity(bearerToken(req));
@@ -1513,7 +1516,7 @@ async function handleRequest(req, res) {
 
   try {
     if (req.method === "GET" && url.pathname === "/api/v1/billing/catalog") {
-      if (!publicCheckoutEnabled() || !billing.enabled || (billing.mode === "live" && (!billingWebhookInbox || !await etax.ready()))) {
+      if (!publicCheckoutEnabled() || !billing.enabled || (billing.mode === "live" && !await liveTaxCheckoutReady())) {
         sendJson(res, 200, { enabled: false, plans: [], noCardTrialUrl: "/trial/" }); return;
       }
       sendJson(res, 200, await billing.catalog()); return;

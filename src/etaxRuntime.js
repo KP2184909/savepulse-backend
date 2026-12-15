@@ -19,7 +19,7 @@ function canRead(pathname, permissions) {
   try { accessSync(pathname, permissions); return true; } catch (_) { return false; }
 }
 
-async function exportEmail(document, recipient, { python, chrome, verapdf, schemaDir, mode, javaHome }) {
+async function exportEmail(document, recipient, { python, renderer, chrome, verapdf, schemaDir, mode, javaHome }) {
   const directory = await mkdtemp(path.join(tmpdir(), "savepulse-etax-"));
   try {
     const source = path.join(directory, "issued.json");
@@ -28,8 +28,10 @@ async function exportEmail(document, recipient, { python, chrome, verapdf, schem
     // The renderer sees only its local input and executable paths, not OAuth or Stripe secrets.
     const env = { PATH: process.env.PATH, LANG: process.env.LANG, ...(javaHome ? { JAVA_HOME: javaHome } : {}) };
     try {
-      await execFileAsync(python, ["-B", entry, source, directory, "--schema-dir", schemaDir, "--chrome", chrome,
-        "--verapdf", verapdf, "--mode", mode], { timeout: 150000, maxBuffer: 65536, env });
+      const args = ["-B", entry, source, directory, "--schema-dir", schemaDir, "--renderer", renderer,
+        "--verapdf", verapdf, "--mode", mode];
+      if (renderer === "chrome") args.push("--chrome", chrome);
+      await execFileAsync(python, args, { timeout: 150000, maxBuffer: 65536, env });
     } catch (_) {
       throw Error("etax_export_failed");
     }
@@ -43,14 +45,16 @@ function createEtaxRuntime({ env = process.env, store, mode, source, now = Date.
   if (!["test", "live"].includes(mode)) return { configured: false, ready: async () => false };
   const enabled = env.ETAX_ENABLED === "true" && env.ETAX_MODE === mode;
   const liveIssuanceApproved = enabled && mode === "live" && env.ETAX_LIVE_APPROVED === "true";
-  const paths = { python: env.ETAX_PYTHON, chrome: env.ETAX_CHROME, verapdf: env.ETAX_VERAPDF,
+  const renderer = env.ETAX_RENDERER || "chrome";
+  const paths = { python: env.ETAX_PYTHON, renderer, chrome: env.ETAX_CHROME, verapdf: env.ETAX_VERAPDF,
     schemaDir: env.ETAX_SCHEMA_DIR, javaHome: env.JAVA_HOME };
   const after = Date.parse(env.ETAX_START_AFTER);
   const gmail = createGmailEtaxSender({ clientId: env.ETAX_GMAIL_CLIENT_ID, clientSecret: env.ETAX_GMAIL_CLIENT_SECRET,
     refreshToken: env.ETAX_GMAIL_REFRESH_TOKEN, fetchImpl });
   const configured = enabled && (mode === "test" || liveIssuanceApproved) && gmail.configured &&
     Number.isSafeInteger(after) && after > 0 && path.isAbsolute(paths.schemaDir || "") &&
-    [paths.python, paths.chrome, paths.verapdf].every(p => canRead(p, constants.X_OK)) &&
+    (renderer === "weasyprint" || (renderer === "chrome" && canRead(paths.chrome, constants.X_OK))) &&
+    [paths.python, paths.verapdf].every(p => canRead(p, constants.X_OK)) &&
     ["TaxInvoice_CrossIndustryInvoice_2p0.xsd", "TaxInvoice_Schematron_2p0.sch"]
       .every(f => canRead(path.join(paths.schemaDir, f), constants.R_OK));
 
@@ -82,7 +86,13 @@ function createEtaxRuntime({ env = process.env, store, mode, source, now = Date.
     if (!configured) return false;
     if (verifiedUntil > now()) return true;
     if (!verifying) {
-      verifying = gmail.verify().then(() => {
+      const checks = [gmail.verify()];
+      if (renderer === "weasyprint") {
+        checks.push(execFileAsync(paths.python, ["-B", "-c", "from weasyprint import HTML"], {
+          timeout: 5000, maxBuffer: 8192, env: { PATH: process.env.PATH, LANG: process.env.LANG }
+        }));
+      }
+      verifying = Promise.all(checks).then(() => {
         verifiedUntil = now() + 5 * 60000;
         return true;
       }).catch(() => false).finally(() => { verifying = undefined; });

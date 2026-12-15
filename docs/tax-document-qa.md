@@ -231,3 +231,28 @@ digest matched the stamped PDF's byte range. See the
 This run used a local delivery worker and the Google Testing grant. The deployed
 Live worker, long-lived Gmail authorization, and public Live Checkout remain
 separate deployment steps.
+
+### Render deployment
+
+The root `Dockerfile` packages the backend with the Linux PDF renderer, Thai
+fonts, the Revenue Department XML schemas, and veraPDF. Its default renderer is
+WeasyPrint and it renders only the app's own invoice HTML. The existing Chrome
+renderer remains available for local runs, where `ETAX_RENDERER=chrome` is the
+default. The container uses a non-root user and its build context excludes
+credentials, operator files, and test artifacts.
+
+To connect the deployed worker, configure the existing Render service to use the
+Docker runtime and preserve its service URL, existing variables, and webhook
+settings. Set the three Gmail OAuth values in Render's environment settings
+from the separate Google app for the registered sending mailbox. The Sandbox
+Testing grant expires after seven days and must not be used for Live. Verify a
+current BOT buying-transfer rate using the existing authenticated worker's
+`taxFxDate` check. Deploy with public checkout disabled and confirm the worker
+reports `etaxConfigured: true` before changing the public checkout flag. Use
+an explicit activation timestamp in `ETAX_START_AFTER` before opening checkout.
+
+The Stripe worker retains only the signed invoice's event timestamp, paid
+status, and amount in addition to its existing references. Tax issuance still
+fetches the invoice and actual payment separately. The FX calendar covers the
+2026 national special closure and the published 2027 BOT calendar. Exceptional
+cases still route to review.
