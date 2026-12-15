@@ -175,3 +175,39 @@ document from Stripe. The operator exports it and sends the single attachment
 using the registered SavePulse Gmail mailbox. After ETDA returns a stamp, retain
 the returned PDF and email. This run did not deploy a background Gmail sender,
 process a live payment, or submit a production tax document.
+
+### Gmail delivery from the billing worker
+
+Enable Gmail API on the SavePulse Google Cloud project and use an OAuth
+Desktop client with `gmail.send` and `userinfo.email`. Authorize
+`savepulse.cloud@gmail.com`. The helper verifies the selected mailbox and
+writes the three values for the server secret store to an owner-only file.
+
+```sh
+python3 tools/authorize_etax_gmail.py /private/path/desktop-client.json /private/path/etax-secrets.json
+```
+
+Google limits refresh tokens for an external app in Testing to seven days.
+Use the Google publishing status intended for operational use before deploying
+the token for continuously scheduled delivery.
+
+Set `ETAX_MODE`, `ETAX_ENABLED`, and an explicit `ETAX_START_AFTER` ISO timestamp
+to pick up only new invoices. Configure the absolute paths in `.env.example`
+for Python with the PDF dependencies, Chrome, veraPDF, and the extracted ETDA
+schema directory. For the isolated test project, the existing Edge worker
+issues documents and `node tools/run-etax-sandbox.js` submits them using the
+registered sender. Verify the Gmail Sent record and the ETDA-stamped return
+to the controlled buyer before activating the Live configuration.
+
+On Live the existing signed billing event worker queues new Stripe-paid invoices.
+The tax ledger verifies Stripe payment and BOT evidence before allocating a
+number. The PDF exporter validates the XML and PDF/A-3u before the Gmail
+submission. A submitted job records the Gmail message ID. That state means
+Gmail accepted it, and ETDA confirmation must be checked separately. If the
+send result is uncertain, review the mailbox before retrying the invoice.
+
+Public Live Checkout requires the existing Stripe, tax, and webhook controls
+plus working Gmail authorization and the installed document tools. Exceptions
+under `taxFxPolicy.js` still go to review, including dates outside its reviewed
+calendar. Stripe refunds and the credit-note review path are separate from
+invoice submission.

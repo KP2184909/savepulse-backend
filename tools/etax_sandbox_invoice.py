@@ -1,4 +1,4 @@
-"""Export a numbered SavePulse Stripe Sandbox document for ETDA UAT."""
+"""Export a numbered SavePulse invoice as a validated ETDA email attachment."""
 
 import argparse
 from datetime import date, datetime, timedelta, timezone
@@ -36,20 +36,21 @@ def money(satang):
     return f"{baht}.{remainder:02d}"
 
 
-def require_numbered_sandbox_invoice(document):
+def require_numbered_invoice(document, mode):
     number = document.get("invoiceNumber", "")
     source = document.get("sourceInvoiceId", "")
+    expected_number = r"SP-TI-\d{6}-\d{6}" if mode == "live" else r"TEST-SP-TI-\d{6}-\d{6}"
     if (
-        document.get("paymentMode") != "test" or document.get("status") != "issued"
+        mode not in {"test", "live"} or document.get("paymentMode") != mode or document.get("status") != "issued"
         or document.get("issued") is not True or document.get("type") == "credit_note"
-        or not re.fullmatch(r"TEST-SP-TI-\d{6}-\d{6}", number)
+        or not re.fullmatch(expected_number, number)
         or not re.fullmatch(r"in_\w+", source)
         or document.get("evidence", {}).get("sourceInvoice") != source
     ):
-        raise ValueError("expected a numbered invoice from the paid Stripe Sandbox ledger")
+        raise ValueError("expected a numbered invoice from the matching paid Stripe ledger")
     paid = date.fromisoformat(document["paymentDate"])
     issued = datetime.fromisoformat(document["issuedAt"].replace("Z", "+00:00"))
-    if issued.tzinfo is None or issued.astimezone(BANGKOK).date() != paid or number.split("-")[3] != paid.strftime("%Y%m"):
+    if issued.tzinfo is None or issued.astimezone(BANGKOK).date() != paid or number.split("-")[-2] != paid.strftime("%Y%m"):
         raise ValueError("payment, issue date, and invoice number disagree")
     net, vat, total = (document.get(field) for field in ("netSatang", "vatSatang", "grossSatang"))
     if (
@@ -86,8 +87,8 @@ def trade_party(agreement, tag, name, address, postal, tax_id=None, branch=None,
         ram(postal_address, "BuildingNumber", structured["buildingNumber"])
 
 
-def build_invoice_xml(document):
-    issued = require_numbered_sandbox_invoice(document)
+def build_invoice_xml(document, mode="test"):
+    issued = require_numbered_invoice(document, mode)
     net, vat, total = (money(document[key]) for key in ("netSatang", "vatSatang", "grossSatang"))
     seller, buyer = document["seller"], document["customer"]
     seller_address = seller.get("etdaAddress") or {}
@@ -106,9 +107,10 @@ def build_invoice_xml(document):
     ram(header, "TypeCode", "388")
     ram(header, "IssueDateTime", issued)
     ram(header, "CreationDateTime", issued)
-    note = ram(header, "IncludedNote")
-    ram(note, "Subject", "UAT")
-    ram(note, "Content", "TEST ONLY - เอกสารสำหรับทดสอบ ไม่มีการชำระเงินจริง")
+    if mode == "test":
+        note = ram(header, "IncludedNote")
+        ram(note, "Subject", "UAT")
+        ram(note, "Content", "TEST ONLY - เอกสารสำหรับทดสอบ ไม่มีการชำระเงินจริง")
 
     trade = ET.SubElement(root, f"{{{RSM}}}SupplyChainTradeTransaction")
     agreement = ram(trade, "ApplicableHeaderTradeAgreement")
@@ -195,6 +197,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("ledger_document", type=Path, help="Issued document JSON retrieved from the sandbox ledger")
     parser.add_argument("output_dir", type=Path)
+    parser.add_argument("--mode", choices=("test", "live"), default="test")
     parser.add_argument("--schema-dir", required=True, type=Path, help="ETDA/data/standard in the official XMLSchemaV2 download")
     parser.add_argument("--chrome", default=shutil.which("chromium") or shutil.which("google-chrome") or MAC_CHROME)
     parser.add_argument("--verapdf", default=shutil.which("verapdf"))
@@ -205,20 +208,23 @@ def main():
     try:
         source = args.ledger_document.read_bytes()
         document = json.loads(source)
+        buyer = document.pop("recipient", UAT_BUYER if args.mode == "test" else None)
+        if args.mode == "test" and buyer != UAT_BUYER:
+            raise ValueError("use the approved ETDA UAT recipient")
         registered = json.loads(SELLER_CONFIG.read_text(encoding="utf-8"))
         seller = document["seller"]
         if any(seller[key] != registered[key] for key in ("legalNameTh", "taxId", "branchCode", "addressTh")):
-            raise ValueError("the issued seller does not match the registered ETDA UAT sender")
+            raise ValueError("the issued seller does not match the registered ETDA sender")
         seller["etdaAddress"] = registered["etdaAddress"]
-        xml = build_invoice_xml(document)
+        xml = build_invoice_xml(document, args.mode)
         validate_etda_xml(xml, args.schema_dir)
         number = document["invoiceNumber"]
         with TemporaryDirectory(prefix="savepulse-etax-render-") as folder:
             work = Path(folder)
             html, chrome_pdf, invoice = (work / file for file in ("invoice.html", "chrome.pdf", f"{number}.pdf"))
-            js = "const d=JSON.parse(require('node:fs').readFileSync(0)); process.stdout.write(require(process.argv[1]).renderTaxDocument(d));"
+            js = "const d=JSON.parse(require('node:fs').readFileSync(0)); process.stdout.write(require(process.argv[1]).renderTaxDocument(d, {liveIssuanceApproved: process.argv[2] === 'live'}));"
             with html.open("wb") as output:
-                subprocess.run(["node", "-e", js, str(RENDERER)], input=source, stdout=output, check=True, timeout=30)
+                subprocess.run(["node", "-e", js, str(RENDERER), args.mode], input=source, stdout=output, check=True, timeout=30)
             render_chrome_pdf(args.chrome, html, chrome_pdf)
             create_pdfa(chrome_pdf, invoice, invoice_xmp(), (XML_FILENAME, xml), normalize_chrome_unicode=True)
             validate_pdfa(args.verapdf, invoice, "3u")
@@ -228,7 +234,7 @@ def main():
             with pymupdf.open(chrome_pdf) as raw:
                 if "\n".join(page.get_text() for page in raw) != printed:
                     raise ValueError("PDF/A normalization changed the extracted invoice text")
-            email = compose_invoice_email("uat", printed, pdf_bytes, UAT_SENDER, UAT_BUYER)
+            email = compose_invoice_email("uat" if args.mode == "test" else "live", printed, pdf_bytes, UAT_SENDER, buyer)
             args.output_dir.mkdir(parents=True, exist_ok=True)
             pdf_path = args.output_dir / invoice.name
             email_path = pdf_path.with_suffix(".eml")
@@ -240,7 +246,7 @@ def main():
                 target.write(email.as_bytes())
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         parser.error(str(error))
-    print(f"Validated PDF/A-3u and prepared UAT email for {number}")
+    print(f"Validated PDF/A-3u and prepared email for {number}")
 
 
 if __name__ == "__main__":
