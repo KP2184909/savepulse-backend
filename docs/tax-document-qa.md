@@ -211,3 +211,23 @@ plus working Gmail authorization and the installed document tools. Exceptions
 under `taxFxPolicy.js` still go to review, including dates outside its reviewed
 calendar. Stripe refunds and the credit-note review path are separate from
 invoice submission.
+
+### Gmail worker and ETDA UAT receipt — 2026-12-15
+
+The SavePulse Deploy Preview completed a new USD 39 Plus subscription in Stripe
+Sandbox. The account moved from Free to active Plus after Checkout. The test
+document action requested issuance for `in_1UmngU0su7h1AsZTihiBVWAQ` without
+waiting for the scheduled issuance worker. The isolated tax ledger issued
+`TEST-SP-TI-202612-000002` for THB 1,320.12, including THB 86.36 VAT, using the
+December 14 BOT reference rate.
+
+The local e-Tax runtime used the existing Sandbox ledger and conditional updates
+on that invoice's job to generate and submit the PDF/A-3u via Gmail. The first
+tick submitted one document and the next tick submitted zero. ETDA UAT sent the
+stamped file to the test buyer and the registered sender at 11:52:18 Bangkok
+time. The embedded XML matched the submission, and the signature and timestamp
+digest matched the stamped PDF's byte range. See the
+[buyer copy in Gmail](https://mail.google.com/mail/u/?authuser=piyathanin%40gmail.com#all/1a2780b62aa364c2).
+This run used a local delivery worker and the Google Testing grant. The deployed
+Live worker, long-lived Gmail authorization, and public Live Checkout remain
+separate deployment steps.
