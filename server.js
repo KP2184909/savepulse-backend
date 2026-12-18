@@ -1521,6 +1521,12 @@ async function handleRequest(req, res) {
       }
       sendJson(res, 200, await billing.catalog()); return;
     }
+    if (req.method === "POST" && url.pathname === "/api/v1/billing/company-review") {
+      await requireTrialReady();
+      if (!publicCheckoutEnabled()) { sendJson(res, 503, { error: "billing_unavailable" }); return; }
+      const review = await billing.requestCompanyReview(bearerToken(req), await parseBody(req));
+      sendJson(res, 202, { companyReview: review }); return;
+    }
     if (req.method === "POST" && url.pathname === "/api/v1/billing/profile") {
       await requireTrialReady();
       sendJson(res, 200, await billing.saveProfile(bearerToken(req), await parseBody(req))); return;

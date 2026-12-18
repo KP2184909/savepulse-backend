@@ -6,6 +6,7 @@ const { canonicalEmail } = require("./trialLifecycle");
 const fail = (code, status = 503) => Object.assign(new Error(code), { status });
 const hash = value => crypto.createHash("sha256").update(value).digest("hex");
 const id = value => typeof value === "string" ? value : value?.id;
+const { markets, companyRequest } = require("./companyReview");
 const AMOUNTS = Object.freeze({ plus: 500, pro: 3900, business: 5900 });
 const EVENTS = Object.freeze([
   "checkout.session.completed", "checkout.session.async_payment_succeeded", "checkout.session.async_payment_failed",
@@ -153,9 +154,38 @@ function createBillingLifecycle({ store, stripe, identity, env = process.env, no
     if (profile.taxId && (!/^\d{13}$/.test(profile.taxId) || !/^\d{5}$/.test(profile.branchCode))) throw fail("billing_tax_details_invalid", 422);
     return profile;
   }
+  async function requestCompanyReview(token, input) {
+    const email = await authenticated(token);
+    const request = companyRequest(input);
+    if (!prices[request.plan] || (request.plan === "business" && mode === "live" && env.BILLING_BUSINESS_ENABLED !== "true")) {
+      throw fail("billing_plan_unavailable", 422);
+    }
+    return locked(accountKey(email), async ctx => {
+      const row = ctx.row();
+      if (row.membership && !["canceled", "incomplete_expired"].includes(row.membership.status)) {
+        throw fail("billing_membership_exists_use_portal", 409);
+      }
+      if (row.pending) {
+        if (!row.pending.sessionId) throw fail("billing_payment_processing", 409);
+        await verifyAccount();
+        const session = await stripe("GET", `/checkout/sessions/${row.pending.sessionId}`);
+        if (session.status !== "expired") throw fail("billing_checkout_already_open", 409);
+      }
+      const existing = row.companyReview;
+      if (existing && existing.state === "pending" && ["company","country","serviceUseCountry","plan"].every(k => existing[k] === request[k])) {
+        return existing;
+      }
+      const companyReview = { ...request, state: "pending", reference: crypto.randomUUID(), requestedAt: new Date(now()).toISOString() };
+      await ctx.save({ email, companyReview, billingProfile: null });
+      return companyReview;
+    });
+  }
   async function saveProfile(token, input) {
     const email = await authenticated(token), profile = validateBillingProfile(input);
-    await locked(accountKey(email), async ctx => ctx.save({ email, billingProfile: profile }));
+    await locked(accountKey(email), async ctx => {
+      if (ctx.row().companyReview && input?.replaceCompanyRequest !== ctx.row().companyReview.reference) throw fail("company_review_pending", 409);
+      await ctx.save({ email, billingProfile: profile, companyReview: null });
+    });
     return { saved: true };
   }
   async function inclusiveTaxRate() {
@@ -178,6 +208,7 @@ function createBillingLifecycle({ store, stripe, identity, env = process.env, no
     await validatePrice(plan);
     return locked(accountKey(email), async ctx => {
       let row = ctx.row();
+      if (row.companyReview) throw fail("company_review_pending", 409);
       const detailsRequired = env.BILLING_DOMESTIC_VAT_ENABLED === "true";
       const billingProfile = detailsRequired ? validateBillingProfile(row.billingProfile) : null;
       const taxRate = detailsRequired ? await inclusiveTaxRate() : null;
@@ -239,7 +270,12 @@ function createBillingLifecycle({ store, stripe, identity, env = process.env, no
     await verifyAccount();
     return locked(accountKey(email), async ctx => sync(ctx, await freshSubscription(ctx.row().membership.subscriptionId)));
   }
-  async function status(token) { return reconcileEmail(await authenticated(token)); }
+  async function status(token) {
+    const email = await authenticated(token);
+    const result = await reconcileEmail(email);
+    const review = (await store.get(accountKey(email)))?.companyReview;
+    return review ? { ...result, companyReview: review } : result;
+  }
   async function portal(token) {
     const email = await authenticated(token);
     await verifyAccount();
@@ -312,9 +348,9 @@ function createBillingLifecycle({ store, stripe, identity, env = process.env, no
       await validatePrice(plan);
       plans.push({ id: plan, amount: AMOUNTS[plan] / 100, currency: "USD", interval: "month" });
     }
-    return { enabled: true, mode, plans, noCardTrialUrl: "/trial/", billingDetailsRequired: env.BILLING_DOMESTIC_VAT_ENABLED === "true", taxLabel: env.BILLING_DOMESTIC_VAT_ENABLED === "true" ? "Thailand VAT 7% included. Thailand service use only." : null, taxPolicyConfirmed: env.BILLING_TAX_POLICY_CONFIRMED === "true" };
+    return { enabled: true, mode, plans, companyMarkets: markets, noCardTrialUrl: "/trial/", billingDetailsRequired: env.BILLING_DOMESTIC_VAT_ENABLED === "true", taxLabel: env.BILLING_DOMESTIC_VAT_ENABLED === "true" ? "Thailand VAT 7% included. Thailand service use only." : null, taxPolicyConfirmed: env.BILLING_TAX_POLICY_CONFIRMED === "true" };
   }
-  return { checkout, saveProfile, status, portal, event, catalog, paidInvoiceForTaxDraft, reconcileEmail, accountKey, enabled, mode, prices, publicStatus, requiredEvents: EVENTS };
+  return { checkout, requestCompanyReview, saveProfile, status, portal, event, catalog, paidInvoiceForTaxDraft, reconcileEmail, accountKey, enabled, mode, prices, publicStatus, requiredEvents: EVENTS };
 }
 
 module.exports = { createBillingLifecycle, createStripeApi, keyMode, AMOUNTS, EVENTS };

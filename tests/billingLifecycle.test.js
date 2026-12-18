@@ -318,3 +318,41 @@ test("legacy Pro keeps its paid access at USD15 without changing new checkout pr
   assert.equal((await f.api.status("verified-session")).plan, "pro");
   assert.equal(AMOUNTS.pro, 3900);
 });
+
+test("international company intake covers 20 markets and three plans without opening checkout", async () => {
+  const f = fixture(), token = "verified-session";
+  const countries = "SG MY VN ID PH AE HK AU NZ GB DE NL JP IN US CA ZA TR PL TW".split(" ");
+  assert.deepEqual(Object.keys((await f.api.catalog()).companyMarkets), countries);
+  const input = { company: "QA Company", companyConfirmed: true, country: "SG", serviceUseCountry: "SG", plan: "business" };
+  await assert.rejects(f.api.requestCompanyReview("invalid", input), /authentication_required/);
+  for (const patch of [{country:"TH"}, {country:"XX"}, {country:["US"]}, {companyConfirmed:false}, {company:" "}, {plan:"free"}, {serviceUseCountry:""}]) {
+    await assert.rejects(f.api.requestCompanyReview(token, {...input,...patch}), /invalid_company_request/);
+  }
+  for (const country of countries) for (const plan of Object.keys(AMOUNTS)) {
+    const data = {...input, country, serviceUseCountry: country, plan, state:"approved", taxRate:0, email:"other@example.org"};
+    const review = await f.api.requestCompanyReview(token,data);
+    assert.equal(review.state,"pending");
+    assert.equal(review.taxRate,undefined);
+    assert.equal(review.email,undefined);
+    assert.deepEqual(await f.api.requestCompanyReview(token,data), review);
+    assert.equal((await f.api.status(token)).companyReview.reference, review.reference);
+    await assert.rejects(f.api.checkout(token,plan),/company_review_pending/);
+  }
+  assert.equal((await f.api.status(token)).plan,"free");
+  assert.equal(f.requests.filter(r=>r.method==="POST").length,0);
+  assert.equal(f.rows.size,1);
+});
+
+test("mixed use is flagged and previous domestic profile cannot silently bypass review", async () => {
+  const f = fixture(), token = "verified-session";
+  const profile = {name:"QA Company",address:"Example address",country:"TH",serviceUseCountry:"TH",domesticUseConfirmed:true,postalCode:"10110"};
+  await f.api.saveProfile(token,profile);
+  const data = {company:"QA Company",companyConfirmed:true,country:"DE",serviceUseCountry:"MULTIPLE",plan:"plus"};
+  const review = await f.api.requestCompanyReview(token,data);
+  assert.ok(review.checks.includes("review_cross_border_use"));
+  assert.equal([...f.rows.values()][0].billingProfile,null);
+  await assert.rejects(f.api.saveProfile(token,profile),/company_review_pending/);
+  await f.api.saveProfile(token,{...profile,replaceCompanyRequest:review.reference});
+  await f.opened("plus");
+  await assert.rejects(f.api.requestCompanyReview(token,data),/billing_checkout_already_open/);
+});
