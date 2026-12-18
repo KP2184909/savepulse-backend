@@ -101,6 +101,15 @@ test("verified HTTP checkout, signed webhook, reload entitlement, portal, cancel
   await api("/api/v1/trial/code", { email: "savepulse.cloud@gmail.com" });
   const auth = await api("/api/v1/trial/verify", { email: "savepulse.cloud@gmail.com", code: mail.at(-1).text.match(/code is (\d{6})/)[1] });
   token = auth.data.token;
+  const request = { company:"Example SG", country:"SG", serviceUseCountry:"JP", companyConfirmed:true, plan:"pro" };
+  const route = "/api/v1/billing/company-review";
+  assert.equal((await api(route,request,"invalid")).status,401);
+  const receipt = await api(route,request);
+  assert.equal(receipt.status,202);
+  assert.equal((await api("/api/v1/billing/status")).data.companyReview.reference,receipt.data.companyReview.reference);
+  assert.equal((await api("/api/v1/billing/checkout",{email:"savepulse.cloud@gmail.com",plan:"pro"})).status,409);
+  assert.equal(sessions.size,0);
+  assert.equal((await api("/api/v1/billing/profile",{name:"QA",address:"Example address",country:"TH",serviceUseCountry:"TH",domesticUseConfirmed:true,postalCode:"10110",replaceCompanyRequest:receipt.data.companyReview.reference})).status,200);
   assert.equal((await api("/api/v1/billing/checkout", { email: "other@example.com", plan: "pro" })).status, 403);
   const checkout = await api("/api/v1/billing/checkout", { email: "savepulse.cloud@gmail.com", plan: "pro" });
   assert.equal(checkout.status, 200); assert.equal(checkout.data.checkout.mode, "test");
