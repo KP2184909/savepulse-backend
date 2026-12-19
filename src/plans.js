@@ -1,6 +1,6 @@
 "use strict";
 
-const { TRACKED_ASSETS, normalizeSymbol } = require("./signalEngine");
+const { COMMODITY_ASSETS, TRACKED_ASSETS, normalizeSymbol } = require("./signalEngine");
 
 const FIAT_ASSETS = Object.freeze(["USDTHB", "JPYTHB", "EURTHB", "USDJPY", "EURUSD"]);
 const ADVANCED_ASSETS = Object.freeze(["XAUTHB", "BTCTHB", "XAUUSD", "BTCUSD"]);
@@ -116,6 +116,7 @@ function publicPlan(plan) {
     prices: resolved.prices,
     watchlistLimit: resolved.watchlistLimit,
     assetUniverse: resolved.assetUniverse,
+    ...(resolved.id === "business" ? {materialComparisons:Object.keys(COMMODITY_ASSETS)} : {}),
     alertChannels: resolved.alertChannels,
     realTimeAlerts: resolved.realTimeAlerts,
     alertDelayMinutes: resolved.alertDelayMinutes,

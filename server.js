@@ -1542,6 +1542,14 @@ async function handleRequest(req, res) {
       if (req.method === "POST" && url.pathname.endsWith("/portal")) { sendJson(res, 200, await billing.portal(token)); return; }
       sendJson(res, 405, { error: "method_not_allowed" }); return;
     }
+    if (req.method === "GET" && url.pathname === "/api/v1/business/materials") {
+      const token = bearerToken(req);
+      if (!token) return sendJson(res, 401, {error:"authentication_required"});
+      await requireTrialReady();
+      const access = await trials.status(token);
+      const { materialsFor } = require("./src/materials");
+      return sendJson(res, 200, {materials:materialsFor(access, signalsBySymbol)});
+    }
     if (url.pathname.startsWith("/api/v1/trial/")) {
       res.setHeader("cache-control", "no-store");
       if (req.method === "GET" && url.pathname === "/api/v1/trial/readiness") {
