@@ -1,0 +1,17 @@
+<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SavePulse Business · Materials</title>
+<style>
+*{box-sizing:border-box}body{background:#f2f7f6;color:#12373b;margin:0;font:16px/1.55 system-ui,sans-serif}main{margin:auto;max-width:980px;padding:22px}nav,.row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}h1{font-size:clamp(24px,4vw,38px);margin:28px 0 4px}h2{font-size:21px}a,strong{color:#066763}small{display:block;color:#496869}button,input,select{font:inherit;padding:10px;border:1px solid #abc8c5;background:white;border-radius:10px;color:inherit}button{cursor:pointer;text-align:left}button[aria-pressed=true]{border-color:#08746c;background:#d9f6ed}#list,.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(205px,100%),1fr));gap:10px}#list b{display:block;font-size:18px}section{background:white;border:1px solid #d3e3df;border-radius:18px;padding:20px;margin:20px 0}input{width:100%}output{display:block;white-space:pre-line;padding:16px;background:#064748;color:white;border-radius:12px;margin-top:18px;font-variant-numeric:tabular-nums}#note{max-width:75ch}@media print{nav,#list,button{display:none}output{color:black;background:white}}
+</style>
+<main><nav><a href="/">SavePulse · Business</a><a href="/membership/">Membership</a><button id="lang">English</button></nav>
+<h1 id="title"></h1><p id="note"></p><p id="status" role="status"></p>
+<div id="list"></div>
+<section hidden id="panel"><div class="row"><h2 id="name"></h2><select aria-label="Unit" id="unit"></select></div>
+<p id="ref"></p><div class="grid">
+<label><span id="qtyLabel"></span><input type="number" min="0" step="any" id="qty"></label>
+<label><span id="quoteLabel"></span><input type="number" min="0" step="any" id="quote"></label>
+<label><span id="freightLabel"></span><input type="number" min="0" step="any" id="freight"></label>
+<label><span id="feeLabel"></span><input type="number" min="0" step="any" id="fee"></label>
+</div><output id="result"></output><p id="question"></p><button id="print"></button></section>
+<a href="/trial/?next=membership" id="login" hidden></a></main>
+<script src="cost.js"></script><script src="materials.js"></script></html>

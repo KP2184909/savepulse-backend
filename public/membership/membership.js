@@ -97,7 +97,14 @@ function draw() {
       if (!result.checkout?.configured || !result.checkout.url?.startsWith("https://checkout.stripe.com/")) throw Error("Checkout was not confirmed by the server.");
       window.location.assign(result.checkout.url);
     });
-    card.append(title, price, note, button); $("plans").append(card);
+    card.append(title, price, note, button);
+    if (plan.id === "business") {
+      const link = document.createElement("a");
+      link.href = "/materials/";
+      link.textContent = "Compare supplier quotes for seven raw materials ↗";
+      card.append(link);
+    }
+    $("plans").append(card);
   }
   if (overseas && !account?.email) $("verifyLink").textContent = "Verify email before registering a company";
   else $("verifyLink").textContent = "Verify email to continue";

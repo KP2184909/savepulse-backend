@@ -28,3 +28,12 @@ Source is EMA14/60. An upward EMA cross alone does not prove a cheap purchasing 
 ## Validation
 
 Run npm test. Commodity tests cover seven alias-to-canonical ingestions, disk persistence, snapshot and status APIs, source identity mismatch, invalid data, replay ordering, legacy readiness and unchanged memberships. Deployment and actual TradingView deliveries require separate production verification.
+
+## Business comparisons
+
+The paid Business workspace at /materials/ compares the seven existing reference
+series against buyer inputs. The separate materialComparisons list leaves the nine
+alert series unchanged. No customer mail or additional external distribution is
+enabled. Confirm redistribution terms before expanding delivery. The internal
+sample renderer accepts an assets snapshot on stdin. Comparisons require receipt
+within 36 hours and a daily bar within 72 hours. The page leaves stale rows empty.
